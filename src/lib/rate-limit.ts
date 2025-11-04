@@ -1,4 +1,4 @@
-import { getSupabaseAdmin } from './supabase'
+import { query } from './db'
 
 const RATE_LIMITS = {
   PER_PROJECT_PER_IP: { window: 12 * 60 * 60 * 1000, max: 1 }, // 1 per 12h
@@ -9,31 +9,27 @@ export async function checkRateLimit(
   ipHash: string,
   projectId: string
 ): Promise<{ allowed: boolean; reason?: string }> {
-  const supabase = getSupabaseAdmin()
   const now = new Date()
 
   // Check per-project-per-IP limit
   const projectWindow = new Date(now.getTime() - RATE_LIMITS.PER_PROJECT_PER_IP.window)
-  const { data: recentProjectRatings } = await supabase
-    .from('ratings')
-    .select('id')
-    .eq('project_id', projectId)
-    .eq('ip_hash', ipHash)
-    .gte('created_at', projectWindow.toISOString())
+  const projectResult = await query(
+    'SELECT COUNT(*) as count FROM ratings WHERE project_id = $1 AND ip_hash = $2 AND created_at >= $3',
+    [projectId, ipHash, projectWindow.toISOString()]
+  )
 
-  if (recentProjectRatings && recentProjectRatings.length >= RATE_LIMITS.PER_PROJECT_PER_IP.max) {
+  if (parseInt(projectResult.rows[0].count) >= RATE_LIMITS.PER_PROJECT_PER_IP.max) {
     return { allowed: false, reason: 'You can only rate once per 12 hours' }
   }
 
   // Check brute force limit
   const bruteWindow = new Date(now.getTime() - RATE_LIMITS.BRUTE_FORCE.window)
-  const { data: recentBruteRatings } = await supabase
-    .from('ratings')
-    .select('id')
-    .eq('ip_hash', ipHash)
-    .gte('created_at', bruteWindow.toISOString())
+  const bruteResult = await query(
+    'SELECT COUNT(*) as count FROM ratings WHERE ip_hash = $1 AND created_at >= $2',
+    [ipHash, bruteWindow.toISOString()]
+  )
 
-  if (recentBruteRatings && recentBruteRatings.length >= RATE_LIMITS.BRUTE_FORCE.max) {
+  if (parseInt(bruteResult.rows[0].count) >= RATE_LIMITS.BRUTE_FORCE.max) {
     return { allowed: false, reason: 'Too many requests. Please slow down.' }
   }
 

@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { getSupabaseAdmin } from '@/lib/supabase'
+import { query } from '@/lib/db'
 import { RateSchema } from '@/lib/validators'
 import { hashIP, hashUA } from '@/lib/hash'
 import { checkRateLimit } from '@/lib/rate-limit'
@@ -34,18 +34,17 @@ export async function POST(
       return NextResponse.json({ error: 'Captcha validation failed' }, { status: 400 })
     }
 
-    const supabase = getSupabaseAdmin()
-
     // Get project
-    const { data: project } = await supabase
-      .from('projects')
-      .select('id, title')
-      .eq('slug', params.slug)
-      .single()
+    const projectResult = await query(
+      'SELECT id, title FROM projects WHERE slug = $1',
+      [params.slug]
+    )
 
-    if (!project) {
+    if (projectResult.rows.length === 0) {
       return NextResponse.json({ error: 'Project not found' }, { status: 404 })
     }
+
+    const project = projectResult.rows[0]
 
     // Extract IP and UA
     const ip = req.headers.get('x-forwarded-for')?.split(',')[0] || req.headers.get('x-real-ip') || 'unknown'
@@ -59,35 +58,34 @@ export async function POST(
       return NextResponse.json({ error: rateLimitResult.reason }, { status: 429 })
     }
 
-    // Geo (from Vercel headers)
-    const country = req.headers.get('x-vercel-ip-country') || null
+    // Geo (from Railway headers - Railway provides CF-IPCountry for Cloudflare, or x-railway-ip-country)
+    const country = req.headers.get('cf-ipcountry') || req.headers.get('x-railway-ip-country') || null
 
     // Sanitize note
     const cleanNote = sanitizeNote(validated.note)
     const hasProfanity = containsProfanity(cleanNote)
 
     // Insert rating
-    const { data: rating, error } = await supabase
-      .from('ratings')
-      .insert({
-        project_id: project.id,
-        stars: validated.stars,
-        tags: validated.tags,
-        note: cleanNote,
-        campaign: validated.campaign,
-        ip_hash: ipHash,
-        ua_hash: uaHash,
+    const ratingResult = await query(
+      `INSERT INTO ratings (project_id, stars, tags, note, campaign, ip_hash, ua_hash, country, visible)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+       RETURNING *`,
+      [
+        project.id,
+        validated.stars,
+        validated.tags,
+        cleanNote,
+        validated.campaign || null,
+        ipHash,
+        uaHash,
         country,
-        visible: !hasProfanity, // Hide if profanity detected
-      })
-      .select()
-      .single()
+        !hasProfanity, // Hide if profanity detected
+      ]
+    )
 
-    if (error) {
-      return NextResponse.json({ error: error.message }, { status: 500 })
-    }
+    const rating = ratingResult.rows[0]
 
-    // Webhooks
+    // Webhooks (fire and forget)
     sendSlackNotification({
       project: project.title,
       stars: validated.stars,

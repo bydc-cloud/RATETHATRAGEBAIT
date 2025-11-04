@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { getSupabaseAdmin } from '@/lib/supabase'
+import { query } from '@/lib/db'
 import { CreateProjectSchema } from '@/lib/validators'
 
 function slugify(text: string): string {
@@ -12,17 +12,14 @@ function slugify(text: string): string {
 }
 
 export async function GET() {
-  const supabase = getSupabaseAdmin()
-  const { data, error } = await supabase
-    .from('projects')
-    .select('*')
-    .order('created_at', { ascending: false })
-
-  if (error) {
+  try {
+    const result = await query(
+      'SELECT * FROM projects ORDER BY created_at DESC'
+    )
+    return NextResponse.json(result.rows)
+  } catch (error: any) {
     return NextResponse.json({ error: error.message }, { status: 500 })
   }
-
-  return NextResponse.json(data)
 }
 
 export async function POST(req: NextRequest) {
@@ -37,23 +34,13 @@ export async function POST(req: NextRequest) {
     const validated = CreateProjectSchema.parse(body)
 
     const slug = slugify(validated.title)
-    const supabase = getSupabaseAdmin()
 
-    const { data, error } = await supabase
-      .from('projects')
-      .insert({
-        slug,
-        title: validated.title,
-        target_url: validated.target_url,
-      })
-      .select()
-      .single()
+    const result = await query(
+      'INSERT INTO projects (slug, title, target_url) VALUES ($1, $2, $3) RETURNING *',
+      [slug, validated.title, validated.target_url]
+    )
 
-    if (error) {
-      return NextResponse.json({ error: error.message }, { status: 400 })
-    }
-
-    return NextResponse.json(data, { status: 201 })
+    return NextResponse.json(result.rows[0], { status: 201 })
   } catch (err: any) {
     return NextResponse.json({ error: err.message }, { status: 400 })
   }
